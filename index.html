@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>طباعة تذكرة</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800;900&display=swap" rel="stylesheet">
+<style>
+  :root { --ink:#111; --paper:#fff; --bg:#eef1f4; --line:#c9d0d8; --accent:#0a6cff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Cairo",Tahoma,Arial,sans-serif; background:var(--bg); color:var(--ink); }
+
+  /* ---------- الشاشة ---------- */
+  #screen { max-width:420px; margin:24px auto; padding:0 16px; }
+  .panel { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  #status { margin:0; font-size:15px; line-height:1.7; }
+  #status.err { color:#b42318; font-weight:600; }
+  form { display:grid; gap:10px; margin-top:12px; }
+  input { font:inherit; padding:10px; border:1px solid var(--line); border-radius:8px; direction:ltr; }
+  button { font:inherit; font-weight:600; padding:10px 14px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:focus-visible, input:focus-visible { outline:3px solid #7fb2ff; outline-offset:2px; }
+  #actions { display:flex; gap:8px; margin-top:12px; }
+  [hidden] { display:none !important; }
+  #tickets { display:grid; gap:16px; justify-content:center; padding-bottom:32px; }
+
+  /* ---------- التذكرة (80mm) ---------- */
+  .ticket { width:72mm; background:var(--paper); padding:4mm 3mm 5mm; text-align:center; color:#000; border:1px solid var(--line); }
+  .ticket img.logo { display:block; max-width:48mm; max-height:20mm; margin:0 auto 2mm; }
+  .org { font-size:14px; font-weight:800; line-height:1.3; }
+  .branch { font-size:12px; font-weight:600; margin-top:1mm; }
+  .spec { margin:3mm 0 2mm; padding:1.5mm 0; background:#000; color:#fff; font-size:22px; font-weight:900; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .lbl { font-size:12px; font-weight:600; }
+  .num { font-size:78px; font-weight:900; line-height:1; letter-spacing:2px; margin:1mm 0 2mm; font-variant-numeric:tabular-nums; direction:ltr; }
+  .cut { border-top:2px dashed #000; margin:2mm 0; }
+  .pt { font-size:16px; font-weight:800; line-height:1.3; word-break:break-word; }
+  .meta { font-size:12px; font-weight:600; line-height:1.6; }
+  .code { direction:ltr; font-weight:800; font-size:14px; }
+  .foot { font-size:12px; font-weight:600; margin-top:1mm; }
+  .re { font-size:11px; font-weight:800; border:1.5px solid #000; display:inline-block; padding:0 2mm; margin-top:1.5mm; }
+
+  @page { size:80mm auto; margin:0; }
+  @media print {
+    body { background:#fff; }
+    #screen { display:none; }
+    #tickets { display:block; padding:0; }
+    .ticket { border:0; width:72mm; margin:0 auto; page-break-after:always; break-after:page; }
+    .ticket:last-child { page-break-after:auto; break-after:auto; }
+  }
+</style>
+</head>
+<body>
+<div id="screen">
+  <div class="panel">
+    <p id="status">جارٍ التحميل...</p>
+    <form id="login" hidden>
+      <input id="email" type="email" value="menia@clinic-ticket.com" readonly>
+      <input id="password" type="password" placeholder="كلمة سر الفرع" autocomplete="current-password" required>
+      <button type="submit">تسجيل الدخول</button>
+    </form>
+    <div id="actions" hidden>
+      <button id="printBtn" type="button">طباعة / إعادة طباعة</button>
+    </div>
+  </div>
+</div>
+<div id="tickets"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+/* ================== الإعدادات ================== */
+const firebaseConfig = {
+  apiKey: "AIzaSyBUiLO_PDAEB0W65545sNczwq6WM2Indxc",
+  authDomain: "clinic-ticket-odoo.firebaseapp.com",
+  projectId: "clinic-ticket-odoo",
+  storageBucket: "clinic-ticket-odoo.firebasestorage.app",
+  messagingSenderId: "417597804920",
+  appId: "1:417597804920:web:107285e32dd1b83daab88d"
+};
+const ORG_NAME  = "مؤسسة ابراهيم احمد بدران";
+const BRANCH_ID = "menia";
+const BRANCH    = "عيادة المنيا";
+// كود الخدمة في Odoo -> اسم التخصص على التذكرة
+const SPECS = {
+  "55145": "رمد",
+  "55146": "جلدية",
+  "55147": "أطفال",
+  "55148": "باطنة",
+  "55149": "عظام",
+  "55150": "أنف وأذن"
+};
+/* =============================================== */
+
+const $ = id => document.getElementById(id);
+const status = (t, err=false) => { $("status").textContent = t; $("status").className = err ? "err" : ""; };
+
+// قراءة البيانات من الـhash ثم مسحها من شريط العنوان والـhistory
+const p = new URLSearchParams(location.hash.slice(1));
+history.replaceState(null, "", location.pathname + location.search);
+const job = {
+  apptId: (p.get("id") || "").replace(/[^\w-]/g, ""),
+  name:   (p.get("n") || "").trim(),
+  code:   (p.get("c") || "").trim(),
+  specs:  [...new Set((p.get("s") || "").split(",").filter(c => SPECS[c]))]
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const day = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD بتوقيت الجهاز
+
+async function issue(specCode) {
+  const ticketRef  = doc(db, "tickets",  `${job.apptId}_${specCode}_${day}`);
+  const counterRef = doc(db, "counters", `${BRANCH_ID}_${specCode}_${day}`);
+  return runTransaction(db, async tx => {
+    const t = await tx.get(ticketRef);
+    if (t.exists()) return { number: t.data().number, reprint: true };
+    const c = await tx.get(counterRef);
+    const number = (c.exists() ? c.data().last : 0) + 1;
+    tx.set(counterRef, { last: number });
+    tx.set(ticketRef, {
+      number, specialty: SPECS[specCode], branch: BRANCH, day,
+      apptId: job.apptId, patientCode: job.code, createdAt: serverTimestamp()
+    }); // اسم المريض مش بيتخزن
+    return { number, reprint: false };
+  });
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function renderTicket(specCode, res) {
+  const t = el("div", "ticket");
+  const logo = el("img", "logo");
+  logo.src = "logo.png"; logo.alt = "";
+  logo.onerror = () => logo.remove();
+  t.append(logo, el("div", "org", ORG_NAME), el("div", "branch", BRANCH));
+  t.append(el("div", "spec", SPECS[specCode]));
+  t.append(el("div", "lbl", "رقم الانتظار"));
+  t.append(el("div", "num", String(res.number).padStart(3, "0")));
+  t.append(el("div", "cut"));
+  t.append(el("div", "pt", job.name));
+  const code = el("div", "meta"); code.append(el("span", "code", job.code));
+  t.append(code);
+  const when = new Date().toLocaleString("ar-EG-u-nu-latn", { dateStyle: "short", timeStyle: "short" });
+  t.append(el("div", "meta", when));
+  t.append(el("div", "foot", "يرجى انتظار دورك"));
+  if (res.reprint) t.append(el("div", "re", "إعادة طباعة"));
+  return t;
+}
+
+async function run() {
+  if (!job.apptId || !job.specs.length) {
+    status("افتح الصفحة من زرار «طباعة تذكرة» داخل موعد محفوظ في Odoo، وتأكد إن الموعد فيه خدمة كشف.", true);
+    return;
+  }
+  status("جارٍ إصدار التذاكر...");
+  const box = $("tickets"); box.replaceChildren();
+  try {
+    for (const code of job.specs) {
+      const res = await issue(code);
+      box.append(renderTicket(code, res));
+    }
+  } catch (e) {
+    console.error(e);
+    status("حصلت مشكلة في إصدار الرقم: " + (e.code || e.message), true);
+    return;
+  }
+  status(`تم إصدار ${job.specs.length} تذكرة.`);
+  $("actions").hidden = false;
+  setTimeout(() => window.print(), 400);
+}
+
+$("printBtn").onclick = () => window.print();
+
+$("login").onsubmit = async ev => {
+  ev.preventDefault();
+  try {
+    await signInWithEmailAndPassword(auth, $("email").value, $("password").value);
+    $("password").value = "";
+  } catch (e) {
+    status("الباسورد غلط أو الحساب مش متفعل.", true);
+  }
+};
+
+onAuthStateChanged(auth, user => {
+  if (user) { $("login").hidden = true; run(); }
+  else { status("سجّل دخول بحساب الفرع (مرة واحدة على الجهاز)."); $("login").hidden = false; }
+});
+</script>
+</body>
+</html>
