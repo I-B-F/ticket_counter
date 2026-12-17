@@ -27,10 +27,14 @@
 
   /* ---------- التذكرة (80mm) ---------- */
   .ticket { width:72mm; background:var(--paper); padding:4mm 3mm 5mm; text-align:center; color:#000; border:1px solid var(--line); }
-  .ticket img.logo { display:block; max-width:48mm; max-height:20mm; margin:0 auto 2mm; }
+  .ticket img.logo { display:block; max-width:48mm; max-height:20mm; margin:0 auto 2mm; filter:grayscale(1) brightness(.6) contrast(20); }
+  .row { display:flex; gap:2mm; align-items:baseline; padding:2mm 0 1.5mm; border-bottom:1px dotted #000; text-align:right; }
+  .row b { font-size:14px; font-weight:800; white-space:nowrap; }
+  .row span { font-size:15px; font-weight:700; line-height:1.3; word-break:break-word; flex:1; }
+  .row .ltr { direction:ltr; text-align:right; }
   .org { font-size:14px; font-weight:800; line-height:1.3; }
   .branch { font-size:12px; font-weight:600; margin-top:1mm; }
-  .spec { margin:3mm 0 2mm; padding:1.5mm 0; background:#000; color:#fff; font-size:22px; font-weight:900; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .spec { margin:3mm 0 1mm; font-size:20px; font-weight:900; }
   .lbl { font-size:12px; font-weight:600; }
   .num { font-size:78px; font-weight:900; line-height:1; letter-spacing:2px; margin:1mm 0 2mm; font-variant-numeric:tabular-nums; direction:ltr; }
   .cut { border-top:2px dashed #000; margin:2mm 0; }
@@ -55,7 +59,7 @@
   <div class="panel">
     <p id="status">جارٍ التحميل...</p>
     <form id="login" hidden>
-      <input id="email" type="email" value="menia@clinic-ticket.com" readonly>
+      <input id="email" type="email" value="menia@clinic-ticket.com" autocomplete="username" required>
       <input id="password" type="password" placeholder="كلمة سر الفرع" autocomplete="current-password" required>
       <button type="submit">تسجيل الدخول</button>
     </form>
@@ -136,19 +140,26 @@ function el(tag, cls, text) {
   return e;
 }
 
+const PRICE_TEXT = "٥٠ جنيهاً"; // سعر الكشف ثابت لكل التخصصات
+
+function row(label, value, ltr = false) {
+  const r = el("div", "row");
+  r.append(el("b", "", label), el("span", ltr ? "ltr" : "", value));
+  return r;
+}
+
 function renderTicket(specCode, res) {
   const t = el("div", "ticket");
   const logo = el("img", "logo");
   logo.src = "logo.png"; logo.alt = "";
   logo.onerror = () => logo.remove();
   t.append(logo, el("div", "org", ORG_NAME), el("div", "branch", BRANCH));
-  t.append(el("div", "spec", SPECS[specCode]));
+  t.append(row("الاسم :", job.name));
+  t.append(row("الكود :", job.code, true));
+  t.append(el("div", "spec", `${SPECS[specCode]}  |  ${PRICE_TEXT}`));
   t.append(el("div", "lbl", "رقم الانتظار"));
-  t.append(el("div", "num", String(res.number).padStart(3, "0")));
+  t.append(el("div", "num", res.number == null ? "---" : String(res.number).padStart(3, "0")));
   t.append(el("div", "cut"));
-  t.append(el("div", "pt", job.name));
-  const code = el("div", "meta"); code.append(el("span", "code", job.code));
-  t.append(code);
   const when = new Date().toLocaleString("ar-EG-u-nu-latn", { dateStyle: "short", timeStyle: "short" });
   t.append(el("div", "meta", when));
   t.append(el("div", "foot", "يرجى انتظار دورك"));
@@ -161,24 +172,33 @@ async function run() {
     status("افتح الصفحة من زرار «طباعة تذكرة» داخل موعد محفوظ في Odoo، وتأكد إن الموعد فيه خدمة كشف.", true);
     return;
   }
-  status("جارٍ إصدار التذاكر...");
-  const box = $("tickets"); box.replaceChildren();
-  try {
-    for (const code of job.specs) {
-      const res = await issue(code);
-      box.append(renderTicket(code, res));
-    }
-  } catch (e) {
-    console.error(e);
-    status("حصلت مشكلة في إصدار الرقم: " + (e.code || e.message), true);
-    return;
-  }
-  status(`تم إصدار ${job.specs.length} تذكرة.`);
+  const box = $("tickets");
+  let issued = false;
+  box.replaceChildren(...job.specs.map(c => renderTicket(c, { number: null })));
+  status("راجع التذكرة. الرقم بيتحدد لما تضغط «إصدار وطباعة».");
   $("actions").hidden = false;
-  setTimeout(() => window.print(), 400);
+  $("printBtn").textContent = "إصدار وطباعة";
+  $("printBtn").onclick = async () => {
+    if (issued) { window.print(); return; }
+    $("printBtn").disabled = true;
+    status("جارٍ إصدار الأرقام...");
+    try {
+      const out = [];
+      for (const code of job.specs) out.push(renderTicket(code, await issue(code)));
+      box.replaceChildren(...out);
+    } catch (e) {
+      console.error(e);
+      status("حصلت مشكلة في إصدار الرقم: " + (e.code || e.message), true);
+      $("printBtn").disabled = false;
+      return;
+    }
+    issued = true;
+    status(`تم إصدار ${job.specs.length} تذكرة.`);
+    $("printBtn").textContent = "إعادة طباعة";
+    $("printBtn").disabled = false;
+    setTimeout(() => window.print(), 300);
+  };
 }
-
-$("printBtn").onclick = () => window.print();
 
 $("login").onsubmit = async ev => {
   ev.preventDefault();
@@ -186,7 +206,7 @@ $("login").onsubmit = async ev => {
     await signInWithEmailAndPassword(auth, $("email").value, $("password").value);
     $("password").value = "";
   } catch (e) {
-    status("الباسورد غلط أو الحساب مش متفعل.", true);
+    status("فشل تسجيل الدخول (" + (e.code || e.message) + "). اتأكد من الباسورد وإن الحساب موجود في Firebase.", true);
   }
 };
 
